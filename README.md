@@ -39,6 +39,10 @@ php think run -H 127.0.0.1 -p 8092
 
 生产环境请将 Web document root 指向 `public/`。首次访问进入 `/install`；填写 MySQL 连接和 Admin 密码后，安装器只接受空数据库，不会清理或覆盖已有数据。
 
+## 关键词
+
+知网AIGC检测、知网AIGC检测工具、知网AI检测、论文AIGC检测、论文AI率检测、AIGC检测报告、AI生成内容检测、知网风格AIGC检测、论文检测系统、ThinkPHP 8 会员平台、AIGC检测源码、降重、降AI。
+
 ## QQ 交流群
 
 ![智检学术 QQ 交流群二维码](docs/qrcode_1797817518913.jpg)
