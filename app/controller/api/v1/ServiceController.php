@@ -5,6 +5,8 @@ namespace app\controller\api\v1;
 
 use app\service\GatewayException;
 use app\service\GatewayService;
+use app\service\ServiceSubmission;
+use think\file\UploadedFile;
 
 final class ServiceController extends ApiController
 {
@@ -53,61 +55,23 @@ final class ServiceController extends ApiController
             return $this->error('请提供合法的 X-Request-Id（1-128 位）', 422);
         }
 
-        $body = $this->request->post();
-        $payload = [
-            'platform_code' => (string) ($body['platform_code'] ?? 'cnki'),
-            'title' => trim((string) ($body['title'] ?? '未命名论文')),
-            'author' => trim((string) ($body['author'] ?? '')),
-            'affiliation' => trim((string) ($body['affiliation'] ?? '')),
-            'text' => trim((string) ($body['text'] ?? '')),
-        ];
-        if ($serviceCode !== 'aigc_check') {
-            $payload['mode'] = $serviceCode;
-            $payload['strength'] = in_array(($body['strength'] ?? 'standard'), ['light', 'standard', 'deep'], true)
-                ? (string) ($body['strength'] ?? 'standard')
-                : 'standard';
-            $payload['only_red_segments'] = (bool) ($body['only_red_segments'] ?? false);
-        }
-
-        $document = null;
+        $file = null;
         if ($documentUpload) {
             try {
                 $file = $this->request->file('file');
             } catch (\Throwable) {
                 return $this->error('文件上传失败或超过服务器限制', 413);
             }
-            if (!$file || !$file->isValid()) {
-                $contentLength = (int) $this->request->header('content-length', '0');
-                if ($contentLength > 20 * 1024 * 1024) {
+            if (!$file instanceof UploadedFile || !$file->isValid()) {
+                if ((int) $this->request->header('content-length', '0') > ServiceSubmission::MAX_UPLOAD_BYTES) {
                     return $this->error('单份文档不能超过 20 MiB', 413);
                 }
-                return $this->error('请上传有效文档', 422);
-            }
-            $filename = basename(str_replace('\\', '/', $file->getOriginalName()));
-            $extension = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
-            $size = (int) $file->getSize();
-            if (!in_array($extension, ['doc', 'docx', 'pdf', 'txt', 'md'], true)) {
-                return $this->error('仅支持 .doc、.docx、.pdf、.txt、.md 格式文件', 422);
-            }
-            if ($size < 1 || $size > 20 * 1024 * 1024) {
-                return $this->error('单份文档不能超过 20 MiB，且不能为空', $size > 20 * 1024 * 1024 ? 413 : 422);
-            }
-            $document = [
-                'path' => $file->getPathname(),
-                'filename' => $filename,
-                'size' => $size,
-                'platform_code' => $payload['platform_code'],
-                'cnki_layout' => $serviceCode === 'aigc_check' && $payload['platform_code'] === 'cnki',
-            ];
-            if ($payload['title'] === '' || $payload['title'] === '未命名论文') {
-                $payload['title'] = pathinfo($filename, PATHINFO_FILENAME);
-            }
-            if ($serviceCode === 'aigc_check') {
-                $payload['filename'] = $filename;
+                return $this->error('请上传一份有效文档', 422);
             }
         }
 
         try {
+            [$payload, $document] = ServiceSubmission::prepare($serviceCode, $this->request->post(), $file);
             $result = GatewayService::execute(
                 (int) $user['id'],
                 null,

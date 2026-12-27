@@ -16,11 +16,12 @@ final class AigcUpstreamService
 
     public static function enabled(): bool
     {
-        if (trim((string) env('AIGC_UPSTREAM_API_KEY', '')) === '') {
+        try {
+            self::connection();
+            return true;
+        } catch (GatewayException) {
             return false;
         }
-        $settings = self::settings();
-        return (bool) ($settings['upstream_enabled'] ?? filter_var(env('AIGC_UPSTREAM_ENABLED', false), FILTER_VALIDATE_BOOLEAN));
     }
 
     public static function settings(): array
@@ -30,14 +31,50 @@ final class AigcUpstreamService
             if ($row) {
                 return $row;
             }
+            $enabled = filter_var(env('AIGC_UPSTREAM_ENABLED', false), FILTER_VALIDATE_BOOLEAN);
         } catch (\Throwable) {
-            // Fall back to environment values before the gateway settings table is migrated.
+            // A failed settings lookup must not override an administrator's off switch.
+            $enabled = false;
         }
         return [
-            'upstream_enabled' => filter_var(env('AIGC_UPSTREAM_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
+            'upstream_enabled' => $enabled,
             'upstream_base_url' => (string) env('AIGC_UPSTREAM_BASE_URL', ''),
             'upstream_timeout' => (int) env('AIGC_UPSTREAM_TIMEOUT', 120),
         ];
+    }
+
+    private static function connection(): array
+    {
+        $settings = self::settings();
+        $baseUrl = rtrim(trim((string) ($settings['upstream_base_url'] ?? '')), '/');
+        $apiKey = trim((string) env('AIGC_UPSTREAM_API_KEY', ''));
+        if (!filter_var($settings['upstream_enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)
+            || $apiKey === '' || !filter_var($baseUrl, FILTER_VALIDATE_URL)
+            || strtolower((string) parse_url($baseUrl, PHP_URL_SCHEME)) !== 'https') {
+            throw new GatewayException('上游服务暂未开放，请联系站点管理员', 503);
+        }
+        if (!function_exists('curl_init')) {
+            throw new GatewayException('PHP cURL 扩展未安装', 503);
+        }
+        $caBundle = trim((string) env('AIGC_UPSTREAM_CA_BUNDLE', ''));
+        if ($caBundle !== '' && (!is_file($caBundle) || !is_readable($caBundle))) {
+            throw new GatewayException('AIGC 上游 CA 证书文件不可读', 503);
+        }
+        $timeout = max(15, min(300, (int) ($settings['upstream_timeout'] ?? env('AIGC_UPSTREAM_TIMEOUT', 120))));
+        return [$baseUrl, $apiKey, $timeout, $caBundle];
+    }
+
+    private static function checkStatus(int $status, array $response): void
+    {
+        if ($status >= 200 && $status < 300) {
+            return;
+        }
+        if (in_array($status, [400, 413, 422], true)) {
+            $detail = $response['detail'] ?? $response['message'] ?? null;
+            $message = is_string($detail) && trim($detail) !== '' ? $detail : '请检查文档、正文和提交选项后重试';
+            throw new GatewayException($message, $status);
+        }
+        throw new GatewayException('上游服务暂时不可用，请稍后重试', 502);
     }
 
     public static function check(array $payload, string $requestId): array
@@ -51,19 +88,7 @@ final class AigcUpstreamService
         if (!$path) {
             throw new RuntimeException('不支持的上游服务类型');
         }
-        $settings = self::settings();
-        $baseUrl = rtrim((string) ($settings['upstream_base_url'] ?? env('AIGC_UPSTREAM_BASE_URL', '')), '/');
-        $apiKey = trim((string) env('AIGC_UPSTREAM_API_KEY', ''));
-        if ($baseUrl === '' || $apiKey === '') {
-            throw new RuntimeException('AIGC 上游服务未配置');
-        }
-        $parsed = parse_url($baseUrl);
-        if (!is_array($parsed) || strtolower((string) ($parsed['scheme'] ?? '')) !== 'https' || empty($parsed['host'])) {
-            throw new RuntimeException('上游地址必须是有效的 HTTPS URL');
-        }
-        if (!function_exists('curl_init')) {
-            throw new RuntimeException('PHP cURL 扩展未安装');
-        }
+        [$baseUrl, $apiKey, $timeout, $caBundle] = self::connection();
 
         $ch = curl_init($baseUrl . $path);
         if ($ch === false) {
@@ -85,16 +110,11 @@ final class AigcUpstreamService
             ],
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => max(15, min(300, (int) ($settings['upstream_timeout'] ?? env('AIGC_UPSTREAM_TIMEOUT', 120)))),
+            CURLOPT_TIMEOUT => $timeout,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
         ];
-        $caBundle = trim((string) env('AIGC_UPSTREAM_CA_BUNDLE', ''));
         if ($caBundle !== '') {
-            if (!is_file($caBundle) || !is_readable($caBundle)) {
-                curl_close($ch);
-                throw new RuntimeException('AIGC 上游 CA 证书文件不可读');
-            }
             $options[CURLOPT_CAINFO] = $caBundle;
         }
         curl_setopt_array($ch, $options);
@@ -111,32 +131,17 @@ final class AigcUpstreamService
         if (!is_array($decoded)) {
             throw new RuntimeException('AIGC 上游返回了无法解析的响应');
         }
-        if ($status >= 400) {
-            $detail = $decoded['detail'] ?? $decoded['message'] ?? '上游接口返回错误';
-            throw new RuntimeException('AIGC 上游请求失败：' . (string) $detail);
-        }
+        self::checkStatus($status, $decoded);
 
         return $decoded;
     }
 
     public static function extractDocument(array $document, string $requestId): array
     {
+        [$baseUrl, $apiKey, $timeout, $caBundle] = self::connection();
         $path = (string) ($document['path'] ?? '');
         if ($path === '' || !is_file($path) || !is_readable($path)) {
             throw new RuntimeException('上传文档临时文件不可读');
-        }
-        $settings = self::settings();
-        $baseUrl = rtrim((string) ($settings['upstream_base_url'] ?? env('AIGC_UPSTREAM_BASE_URL', '')), '/');
-        $apiKey = trim((string) env('AIGC_UPSTREAM_API_KEY', ''));
-        if ($baseUrl === '' || $apiKey === '') {
-            throw new RuntimeException('AIGC 上游服务未配置');
-        }
-        $parsed = parse_url($baseUrl);
-        if (!is_array($parsed) || strtolower((string) ($parsed['scheme'] ?? '')) !== 'https' || empty($parsed['host'])) {
-            throw new RuntimeException('上游地址必须是有效的 HTTPS URL');
-        }
-        if (!function_exists('curl_init')) {
-            throw new RuntimeException('PHP cURL 扩展未安装');
         }
 
         $finfo = new \finfo(FILEINFO_MIME_TYPE);
@@ -160,16 +165,11 @@ final class AigcUpstreamService
             ],
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => max(15, min(300, (int) ($settings['upstream_timeout'] ?? env('AIGC_UPSTREAM_TIMEOUT', 120)))),
+            CURLOPT_TIMEOUT => $timeout,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
         ];
-        $caBundle = trim((string) env('AIGC_UPSTREAM_CA_BUNDLE', ''));
         if ($caBundle !== '') {
-            if (!is_file($caBundle) || !is_readable($caBundle)) {
-                curl_close($ch);
-                throw new RuntimeException('AIGC 上游 CA 证书文件不可读');
-            }
             $options[CURLOPT_CAINFO] = $caBundle;
         }
         curl_setopt_array($ch, $options);
@@ -184,13 +184,7 @@ final class AigcUpstreamService
         if (!is_array($decoded)) {
             throw new RuntimeException('AIGC 文档解析接口返回了无法解析的响应');
         }
-        if ($status >= 400) {
-            $detail = $decoded['detail'] ?? $decoded['message'] ?? '上游接口返回错误';
-            if (in_array($status, [400, 413, 422], true)) {
-                throw new GatewayException('文档解析失败：' . (string) $detail, $status);
-            }
-            throw new RuntimeException('AIGC 文档解析失败：' . (string) $detail);
-        }
+        self::checkStatus($status, $decoded);
         if (!isset($decoded['text']) || !is_string($decoded['text'])) {
             throw new RuntimeException('AIGC 文档解析接口没有返回文本内容');
         }

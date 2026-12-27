@@ -116,6 +116,10 @@ final class GatewayService
                 throw new GatewayException('此请求已失败，请更换 X-Request-Id 再提交', 409);
             }
 
+            // Completed requests can still be replayed locally while the upstream is offline.
+            if (!AigcUpstreamService::enabled()) {
+                throw new GatewayException('上游服务暂未开放，请联系站点管理员', 503);
+            }
             $price = Db::name('cnki_aigc_api_prices')->where('service_code', $serviceCode)->where('is_active', 1)->find();
             if (!$price) {
                 throw new GatewayException('该服务当前未开放', 503);

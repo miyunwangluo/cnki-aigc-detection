@@ -76,11 +76,12 @@ Route::group('api/v1', static function () {
         Route::post('signin', [AccountController::class, 'signin']);
         Route::get('signins', [AccountController::class, 'signins']);
         Route::post('redeem-card', [AccountController::class, 'redeemCard']);
-        Route::post('services/aigc/check', [ServiceController::class, 'aigcCheck']);
-        Route::post('services/aigc/check/upload', [ServiceController::class, 'aigcCheckUpload']);
-        Route::post('services/aigc/reduce', [ServiceController::class, 'reduceAigc']);
-        Route::post('services/aigc/reduce/upload', [ServiceController::class, 'reduceAigcUpload']);
-        Route::post('services/paper/rewrite', [ServiceController::class, 'rewritePaper']);
-        Route::post('services/paper/rewrite/upload', [ServiceController::class, 'rewritePaperUpload']);
+        // 文本与文档接口共用路径前缀，必须完整匹配，避免 /upload 被文本接口接收。
+        Route::post('services/aigc/check', [ServiceController::class, 'aigcCheck'])->completeMatch();
+        Route::post('services/aigc/check/upload', [ServiceController::class, 'aigcCheckUpload'])->completeMatch();
+        Route::post('services/aigc/reduce', [ServiceController::class, 'reduceAigc'])->completeMatch();
+        Route::post('services/aigc/reduce/upload', [ServiceController::class, 'reduceAigcUpload'])->completeMatch();
+        Route::post('services/paper/rewrite', [ServiceController::class, 'rewritePaper'])->completeMatch();
+        Route::post('services/paper/rewrite/upload', [ServiceController::class, 'rewritePaperUpload'])->completeMatch();
     })->middleware(BearerAuth::class);
 });
